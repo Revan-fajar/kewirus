@@ -1,0 +1,93 @@
+// StudyBuddy PostgreSQL / Supabase schema variant.
+// To use PostgreSQL or Supabase:
+//   1. Copy this file over prisma/schema.prisma
+//   2. Set DATABASE_URL in server/.env, e.g.
+//      postgresql://postgres:password@localhost:5432/studybuddy
+//      or the Supabase connection string (Session pooler, port 5432)
+//   3. cd server && npx prisma db push
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id           Int          @id @default(autoincrement())
+  name         String
+  email        String       @unique
+  password     String
+  createdAt    DateTime     @default(now())
+  documents    Document[]
+  quizResults  QuizResult[]
+}
+
+model Document {
+  id            Int         @id @default(autoincrement())
+  userId        Int
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  fileName      String
+  fileUrl       String
+  fileSize      Int         @default(0)
+  extractedText String?
+  status        String      @default("pending")
+  statusMessage String?
+  createdAt     DateTime    @default(now())
+  summaries     Summary[]
+  quizzes       Quiz[]
+  flashcards    Flashcard[]
+}
+
+model Summary {
+  id         Int      @id @default(autoincrement())
+  documentId Int
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  content    String
+  createdAt  DateTime @default(now())
+}
+
+model Quiz {
+  id             Int          @id @default(autoincrement())
+  documentId     Int
+  document       Document     @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  title          String
+  totalQuestions Int
+  createdAt      DateTime     @default(now())
+  questions      Question[]
+  results        QuizResult[]
+}
+
+model Question {
+  id            Int    @id @default(autoincrement())
+  quizId        Int
+  quiz          Quiz   @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  question      String
+  type          String @default("mc")
+  options       String
+  correctAnswer String
+  explanation   String @default("")
+  order         Int    @default(0)
+}
+
+model QuizResult {
+  id          Int      @id @default(autoincrement())
+  userId      Int
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  quizId      Int
+  quiz        Quiz     @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  score       Float
+  total       Int
+  completedAt DateTime @default(now())
+}
+
+model Flashcard {
+  id         Int      @id @default(autoincrement())
+  documentId Int
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  question   String
+  answer     String
+  createdAt  DateTime @default(now())
+}

@@ -1,0 +1,9 @@
+node_modules/
+server/dev.db
+server/dev.db-journal
+server/uploads/
+server/test-sample.pdf
+client/dist/
+.env
+server/eng.traineddata
+server/*.traineddata
