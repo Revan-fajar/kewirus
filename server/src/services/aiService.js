@@ -1,8 +1,23 @@
-// AI service: calls a Large Language Model through an API.
-// API keys are only read from environment variables on the server,
-// never exposed to the frontend.
+// AI service — menggunakan @google/genai SDK resmi.
+// API key HANYA dibaca dari environment variable di sisi server,
+// tidak pernah dikirim ke frontend.
+
+const { GoogleGenAI } = require('@google/genai');
 
 const MAX_TEXT_CHARS = 15000;
+
+// Model default yang sudah diverifikasi aktif untuk key AQ. maupun AIzaSy.
+const DEFAULT_MODEL = 'models/gemini-3.1-flash-lite';
+
+function getModel() {
+  const m = process.env.GEMINI_MODEL || DEFAULT_MODEL;
+  // Pastikan format pakai prefix "models/" yang dibutuhkan SDK v3+
+  return m.startsWith('models/') ? m : `models/${m}`;
+}
+
+function getClient() {
+  return new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
+}
 
 function status() {
   const provider = (process.env.AI_PROVIDER || 'gemini').toLowerCase();
@@ -15,7 +30,7 @@ function status() {
     provider: configured ? provider : null,
     message: configured
       ? 'Layanan AI aktif.'
-      : 'Layanan AI belum dikonfigurasi. Tambahkan GEMINI_API_KEY atau OPENAI_API_KEY di file server/.env lalu restart server.',
+      : 'Layanan AI belum dikonfigurasi. Tambahkan GEMINI_API_KEY di file server/.env lalu restart server.',
   };
 }
 
@@ -33,49 +48,19 @@ function clipText(text) {
   return clean.length > MAX_TEXT_CHARS ? clean.slice(0, MAX_TEXT_CHARS) : clean;
 }
 
-async function callLLM(prompt) {
-  ensureConfigured();
-  const provider = (process.env.AI_PROVIDER || 'gemini').toLowerCase();
-  let raw;
-  if (provider === 'openai') {
-    raw = await callOpenAI(prompt);
-  } else {
-    raw = await callGemini(prompt);
-  }
-  return parseJson(raw);
-}
-
-async function callGemini(prompt) {
-  const key = process.env.GEMINI_API_KEY;
-  const model = process.env.GEMINI_MODEL || 'gemini-2.0-flash';
-
-  // Keys starting with "AQ." are OAuth2 access tokens — sent as Bearer header.
-  // Keys starting with "AIza" are API keys — sent as ?key= query param.
-  const isOAuthToken = key.startsWith('AQ.');
-  const url = isOAuthToken
-    ? `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`
-    : `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`;
-
-  const headers = { 'Content-Type': 'application/json' };
-  if (isOAuthToken) headers['Authorization'] = `Bearer ${key}`;
-
-  const res = await fetch(url, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: { temperature: 0.4, responseMimeType: 'application/json' },
-    }),
+// Panggil Gemini via SDK resmi @google/genai
+async function callGeminiSDK(prompt) {
+  const ai = getClient();
+  const model = getModel();
+  const response = await ai.models.generateContent({
+    model,
+    contents: prompt,
+    config: { temperature: 0.4 },
   });
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Gemini API error ${res.status}: ${body.slice(0, 300)}`);
-  }
-  const data = await res.json();
-  const parts = data.candidates?.[0]?.content?.parts || [];
-  return parts.map((p) => p.text || '').join('');
+  return response.text || '';
 }
 
+// Panggil OpenAI-compatible endpoint
 async function callOpenAI(prompt) {
   const base = process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1';
   const model = process.env.OPENAI_MODEL || 'gpt-4o-mini';
@@ -89,12 +74,7 @@ async function callOpenAI(prompt) {
       model,
       temperature: 0.4,
       response_format: { type: 'json_object' },
-      messages: [
-        {
-          role: 'user',
-          content: prompt,
-        },
-      ],
+      messages: [{ role: 'user', content: prompt }],
     }),
   });
   if (!res.ok) {
@@ -107,14 +87,53 @@ async function callOpenAI(prompt) {
 
 function parseJson(raw) {
   let text = String(raw || '').trim();
+  // Hapus markdown code fence jika ada
   const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/);
   if (fence) text = fence[1].trim();
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
-  if (start === -1 || end === -1) throw new Error('AI mengembalikan format yang tidak dapat dibaca.');
-  return JSON.parse(text.slice(start, end + 1));
+  if (start === -1 || end === -1) {
+    throw new Error('AI mengembalikan format yang tidak dapat dibaca. Silakan coba lagi.');
+  }
+  try {
+    return JSON.parse(text.slice(start, end + 1));
+  } catch (e) {
+    throw new Error('AI mengembalikan JSON yang tidak valid. Silakan coba lagi.');
+  }
 }
 
+async function callLLM(prompt) {
+  ensureConfigured();
+  const provider = (process.env.AI_PROVIDER || 'gemini').toLowerCase();
+  let raw;
+  if (provider === 'openai') {
+    raw = await callOpenAI(prompt);
+  } else {
+    raw = await callGeminiSDK(prompt);
+  }
+  return parseJson(raw);
+}
+
+// ===== Endpoint test koneksi AI =====
+async function testConnection() {
+  ensureConfigured();
+  const provider = (process.env.AI_PROVIDER || 'gemini').toLowerCase();
+  if (provider === 'openai') {
+    const raw = await callOpenAI('{"test": "ok"}');
+    return { ok: true, provider: 'openai', raw: raw.slice(0, 50) };
+  }
+  const ai = getClient();
+  const model = getModel();
+  const response = await ai.models.generateContent({
+    model,
+    contents: 'Balas hanya dengan JSON: {"status":"ok"}',
+    config: { temperature: 0 },
+  });
+  const text = response.text || '';
+  return { ok: true, provider: 'gemini', model, raw: text.slice(0, 100) };
+}
+
+// ===== AI Summary =====
 async function generateSummary(extractedText) {
   const content = clipText(extractedText);
   if (!content) throw new Error('Dokumen tidak memiliki teks yang dapat dirangkum.');
@@ -130,6 +149,7 @@ ${content}`;
   return callLLM(prompt);
 }
 
+// ===== Smart Quiz =====
 async function generateQuiz(extractedText, count) {
   const content = clipText(extractedText);
   if (!content) throw new Error('Dokumen tidak memiliki teks yang dapat dijadikan soal.');
@@ -138,7 +158,7 @@ async function generateQuiz(extractedText, count) {
 Buat variasi jenis soal: pilihan ganda (type "mc" dengan 4 opsi), benar/salah (type "true_false" dengan options ["Benar","Salah"]), dan pertanyaan singkat (type "short" dengan options array kosong).
 
 Balas dengan JSON valid tanpa penjelasan tambahan, format:
-{"title": "judul kuis", "questions": [{"type": "mc", "question": "pertanyaan", "options": ["A","B","C","D"], "correct_answer": "opsi yang benar (untuk type short: jawaban singkat)", "explanation": "penjelasan singkat mengapa jawaban itu benar, dalam Bahasa Indonesia"}]}
+{"title": "judul kuis", "questions": [{"type": "mc", "question": "pertanyaan", "options": ["A","B","C","D"], "correct_answer": "opsi yang benar", "explanation": "penjelasan singkat dalam Bahasa Indonesia"}]}
 
 Pastikan jumlah tepat ${count} soal dan correct_answer untuk mc/true_false sama persis dengan salah satu options.
 
@@ -157,6 +177,7 @@ ${content}`;
   return { title: data.title || 'Kuis Materi', questions };
 }
 
+// ===== Flashcards =====
 async function generateFlashcards(extractedText, count) {
   const content = clipText(extractedText);
   if (!content) throw new Error('Dokumen tidak memiliki teks untuk dibuat flashcard.');
@@ -170,12 +191,11 @@ Gunakan Bahasa Indonesia. Pastikan tepat ${count} kartu.
 TEKS DOKUMEN:
 ${content}`;
   const data = await callLLM(prompt);
-  const cards = (data.cards || []).map((c) => ({
-    question: String(c.question || ''),
-    answer: String(c.answer || ''),
-  })).filter((c) => c.question && c.answer);
+  const cards = (data.cards || [])
+    .map((c) => ({ question: String(c.question || ''), answer: String(c.answer || '') }))
+    .filter((c) => c.question && c.answer);
   if (!cards.length) throw new Error('AI tidak menghasilkan flashcard. Silakan coba lagi.');
   return cards;
 }
 
-module.exports = { status, generateSummary, generateQuiz, generateFlashcards };
+module.exports = { status, testConnection, generateSummary, generateQuiz, generateFlashcards };
